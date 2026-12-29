@@ -3,6 +3,7 @@ import os
 import random
 import sqlite3
 import logging
+import asyncio
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -85,6 +86,8 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text("🎮 بخش بازی‌ها", reply_markup=kb)
 
     elif data == "quiz":
+        context.user_data["quiz_answered"] = False
+
         kb = InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("🌍 تهران", callback_data="wrong"),
@@ -92,27 +95,71 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ],
             [InlineKeyboardButton("🔙 منو", callback_data="home")]
         ])
+
         await q.edit_message_text(
             "🧠 پایتخت کشور فرانسه کدام شهر است؟",
             reply_markup=kb
         )
 
-    elif data == "correct":
-        with database() as con:
-            con.execute(
-                "UPDATE users SET score=score+1 WHERE user_id=?",
-                (uid,)
-            )
-        await q.edit_message_text(
-            "🎉 آفرین! پاسخ درست بود و یک امتیاز گرفتی!",
-            reply_markup=main_menu()
-        )
+    elif data in ("correct", "wrong"):
+        if context.user_data.get("quiz_answered"):
+            await q.answer("این سؤال قبلاً پاسخ داده شده است!", show_alert=True)
+            return
 
-    elif data == "wrong":
-        await q.edit_message_text(
-            "❌ پاسخ اشتباه بود! دوباره تلاش کن.",
-            reply_markup=main_menu()
-        )
+        context.user_data["quiz_answered"] = True
+
+        with database() as con:
+            row = con.execute(
+                "SELECT score FROM users WHERE user_id=?",
+                (uid,)
+            ).fetchone()
+
+            if not row:
+                con.execute(
+                    "INSERT INTO users(user_id,name,score) VALUES(?,?,0)",
+                    (uid, q.from_user.first_name)
+                )
+                score = 0
+            else:
+                score = row[0]
+
+            if data == "correct":
+                con.execute(
+                    "UPDATE users SET score=score+2 WHERE user_id=?",
+                    (uid,)
+                )
+                message = "🎉 آفرین! پاسخ درست بود!\n\n🏆 دو امتیاز گرفتی!"
+
+            elif score > 0:
+                con.execute(
+                    "UPDATE users SET score=MAX(0,score-1) WHERE user_id=?",
+                    (uid,)
+                )
+                message = "❌ پاسخ اشتباه بود!\n\nیک امتیاز از دست دادی."
+
+            else:
+                message = None
+
+        if data == "wrong" and score == 0:
+            await q.edit_message_text(
+                "❌ پاسخ اشتباه بود!\n\n"
+                "📢 تبلیغ آزمایشی JNS WORLD\n"
+                "از JNS WORLD حمایت کن و همراه ما باش!\n\n"
+                "⏳ نمایش تبلیغ: ۵ ثانیه"
+            )
+
+            await asyncio.sleep(5)
+
+            await q.edit_message_text(
+                "✅ تبلیغ تمام شد!\n"
+                "حالا می‌تونی ادامه بدی.",
+                reply_markup=main_menu()
+            )
+        else:
+            await q.edit_message_text(
+                message,
+                reply_markup=main_menu()
+            )
 
     elif data == "chance":
         kb = InlineKeyboardMarkup([
@@ -154,7 +201,9 @@ async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "SELECT score FROM users WHERE user_id=?",
                 (uid,)
             ).fetchone()
+
         score = row[0] if row else 0
+
         await q.edit_message_text(
             f"👤 پروفایل شما\n\n"
             f"🆔 شناسه: {uid}\n"
@@ -184,7 +233,9 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     with database() as con:
-        count = con.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        count = con.execute(
+            "SELECT COUNT(*) FROM users"
+        ).fetchone()[0]
 
     await update.message.reply_text(f"👥 تعداد کاربران: {count}")
 
